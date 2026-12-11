@@ -1,5 +1,10 @@
 # Каталог кинопроизведений
 
+[![Скачать проект · ZIP](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D0%BF%D1%80%D0%BE%D0%B5%D0%BA%D1%82%20%C2%B7%20ZIP-2e7d32?style=for-the-badge)](https://github.com/xalxxx/kursach_films/archive/refs/heads/main.zip)
+[![Сборка и запуск](https://img.shields.io/badge/%D0%A1%D0%B1%D0%BE%D1%80%D0%BA%D0%B0%20%D0%B8%20%D0%B7%D0%B0%D0%BF%D1%83%D1%81%D0%BA-0969da?style=for-the-badge)](#сборка-и-запуск)
+[![Как пользоваться](https://img.shields.io/badge/%D0%9A%D0%B0%D0%BA%20%D0%BF%D0%BE%D0%BB%D1%8C%D0%B7%D0%BE%D0%B2%D0%B0%D1%82%D1%8C%D1%81%D1%8F-0969da?style=for-the-badge)](#как-пользоваться)
+[![Пример каталога](https://img.shields.io/badge/%D0%9F%D1%80%D0%B8%D0%BC%D0%B5%D1%80%20%D0%BA%D0%B0%D1%82%D0%B0%D0%BB%D0%BE%D0%B3%D0%B0-0969da?style=for-the-badge)](example_catalog.txt)
+
 Консольная программа для ведения каталога фильмов, сериалов и короткометражных фильмов. Нужен компилятор с поддержкой C++17. Сторонние библиотеки не требуются.
 
 ## Постановка задачи
