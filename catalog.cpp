@@ -1,42 +1,10 @@
 #include "catalog.h"
 
-#include <iostream>
-#include <fstream>
-#include <sstream>
-#include <iomanip>
 #include <ctime>
-#include <filesystem>
+#include <iostream>
 #include <utility>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX 1
-#endif
-#include <windows.h>
-#else
-#include <unistd.h>
-#endif
-
 using namespace std;
-namespace fs = filesystem;
-
-// запись и собственный двусвязный список
-const char* types[] = {"", "Фильм", "Сериал", "Короткометражка"};
-const char* ages[] = {"Неизвестно", "0+", "6+", "12+", "16+", "18+"};
-const char* statuses[] = {"Неизвестно", "Анонсирован", "В производстве",
-                          "Вышел", "Отменён до выхода"};
-const string missingValue = "нет данных";
-const char* typePrompt = "Тип (1 — фильм, 2 — сериал, 3 — короткометражка): ";
-const char* agePrompt = "Возраст (0 — неизвестно, 1 — 0+, 2 — 6+, 3 — 12+, 4 — 16+, 5 — 18+): ";
-const char* datePrompt = "Премьера ДД-ММ-ГГГГ (например 16-07-2010, 0 — нет даты): ";
-const char* retryPrompt = "1 — повторить, 0 — вернуться в меню: ";
-const char* reviewMessage = "Уточните плановую дату или подтвердите выход в поле «статус».\n";
-
-bool sameRecord(const Record& a, const Record& b) {
-    return a.id == b.id && a.type == b.type && a.age == b.age && a.status == b.status
-        && a.title == b.title && a.genre == b.genre && a.premiere == b.premiere && a.director == b.director
-        && a.rating == b.rating && a.minutes == b.minutes;
-}
 
 List::~List() {
     while (last) erase(last);
@@ -55,7 +23,7 @@ void List::append(const Record& record) {
     last = p;
     ++count;
 }
-
+// у крайних узлов нет одного из соседей, поэтому обновляем границы списка
 void List::erase(Node* p) {
     if (p->prev) p->prev->next = p->next;
     else first = p->next;
@@ -64,47 +32,17 @@ void List::erase(Node* p) {
     delete p;
     --count;
 }
-
-// ввод, календарь и согласованность полей
-string trim(const string& text) {
-    const string::size_type first = text.find_first_not_of(" \r\n\t");
-    if (first == string::npos) return "";
-    return text.substr(first, text.find_last_not_of(" \r\n\t") - first + 1);
+void List::swapWith(List& other) noexcept {
+    std::swap(first, other.first);
+    std::swap(last, other.last);
+    std::swap(count, other.count);
 }
 
-// приводим английские и русские буквы к нижнему регистру за один проход по UTF-8
-string lower(string text) {
-    for (size_t i = 0; i < text.size(); ++i) {
-        char& first = text[i];
-        if (first >= 'A' && first <= 'Z') first += 'a' - 'A';
-        if (first != '\xD0' || i + 1 == text.size()) continue;
-
-        char& second = text[i + 1];
-        const unsigned char byte = static_cast<unsigned char>(second);
-        if (byte >= 0x90 && byte <= 0x9F) {  // для А–П меняется второй байт
-            second = static_cast<char>(byte + 0x20);
-        } else if (byte == 0x81 || (byte >= 0xA0 && byte <= 0xAF)) {  // для Ё и Р–Я первый байт становится D1
-            first = '\xD1';
-            second = byte == 0x81 ? '\x91' : static_cast<char>(byte - 0x20);
-        }
-    }
-    return text;
-}
-
-string titleSortKey(const string& title) {
-    const string text = lower(title);
-    string key;
-    for (size_t i = 0; i < text.size(); ++i) {
-        // делим букву «е» на две соседние позиции: «е», затем «ё»
-        if (text.compare(i, 2, "е") == 0 || text.compare(i, 2, "ё") == 0) {
-            key += text.compare(i, 2, "е") == 0 ? "е\x01" : "е\x02";
-            ++i;
-        } else {
-            key += text[i];
-        }
-    }
-    return key;
-}
+const char* const types[] = {"", "Фильм", "Сериал", "Короткометражный фильм"};
+const char* const ages[] = {"Неизвестно", "0+", "6+", "12+", "16+", "18+"};
+const char* const statuses[] = {"Неизвестно", "Анонсирован", "В производстве",
+                          "Вышел", "Отменён до выхода"};
+const string missingValue = "нет данных";
 
 string today() {
     const time_t now = time(nullptr);
@@ -114,7 +52,7 @@ string today() {
     return date;
 }
 
-// в формате ДД-ММ-ГГГГ сравниваем по порядку год, месяц и день
+// сравнение строк дд-мм-гггг начинаем с года, затем проверяем месяц и день
 int compareDates(const string& a, const string& b) {
     if (a.empty() || b.empty()) return a.compare(b);
     const int year = a.compare(6, 4, b, 6, 4);
@@ -123,81 +61,13 @@ int compareDates(const string& a, const string& b) {
     return month != 0 ? month : a.compare(0, 2, b, 0, 2);
 }
 
-bool allowsStatus(const Record& r, int status, const string& currentDate, bool loading = false) {
-    // при загрузке сохраняем просроченные плановые даты для ручного уточнения
+bool allowsStatus(const Record& r, int status, const string& currentDate, bool loading) {
     if (status < StatusUnknown || status > Cancelled) return false;
     if (status == Released) return compareDates(r.premiere, currentDate) <= 0;
     if (r.rating != -1) return false;
+    // при загрузке допускаем просроченный план, чтобы пользователь мог уточнить дату
     if (!loading && !r.premiere.empty() && compareDates(r.premiere, currentDate) < 0) return false;
     return status != Cancelled || r.premiere.empty();
-}
-
-bool validText(const string& text) {
-    for (unsigned char c : text)
-        if ((c < 32 && c != '\t') || c == 127) return false;
-    return true;
-}
-
-string ask(const string& prompt, bool required = false, bool trimInput = true) {
-    string text;
-    bool valid;
-    do {
-        cout << prompt << flush;
-        if (!getline(cin, text)) throw EndOfInput{};
-        if (!text.empty() && text.back() == '\r') text.pop_back();
-        valid = validText(text) && (!required || !trim(text).empty());
-        if (!valid) cout << "Введите корректный текст.\n";
-    } while (!valid);
-    return trimInput ? trim(text) : text;
-}
-
-string readOptionalText(const string& prompt) {
-    string text;
-    do {
-        text = ask(prompt);
-        if (text.empty()) cout << "Введите текст или 0.\n";
-    } while (text.empty());
-    return text == "0" ? "" : text;
-}
-
-// после числа разрешены только пробельные символы
-template<class Number>
-bool parseNumber(const string& text, Number& value) {
-    istringstream input(text);
-    if (!(input >> value)) return false;
-    input >> ws;
-    return input.eof();
-}
-
-int readInt(const string& prompt, int min, int max) {
-    int value;
-    bool valid;
-    do {
-        valid = parseNumber(ask(prompt), value) && value >= min && value <= max;
-        if (!valid) cout << "Введите целое число от " << min << " до " << max << ".\n";
-    } while (!valid);
-    return value;
-}
-
-bool parseRatingNumber(string text, double& value) {
-    for (char& c : text) if (c == ',') c = '.';
-    const string::size_type dot = text.find('.');
-    const bool validFormat = text.find_first_not_of("0123456789.") == string::npos
-        && (dot == string::npos || (dot > 0 && dot + 2 == text.size()));
-    return validFormat && parseNumber(text, value) && value >= 0 && value <= 10;
-}
-
-double readRating(const string& prompt, double min = 0) {
-    double value;
-    bool valid;
-    do {
-        const string text = ask(prompt);
-        if (text == "0") return -1;
-        valid = parseRatingNumber(text, value) && value >= min;
-        if (!valid)
-            cout << "Введите число от " << min << " до 10 с точностью до десятых или 0, чтобы пропустить.\n";
-    } while (!valid);
-    return value;
 }
 
 bool validDate(const string& text) {
@@ -213,38 +83,29 @@ bool validDate(const string& text) {
     return day >= 1 && day <= days[month - 1] + (month == 2 && leap);
 }
 
-// по умолчанию граница нижняя, а при upperLimit — верхняя
-string readDate(const string& prompt, const string& limit = "", bool upperLimit = false) {
-    string date;
-    bool valid;
-    do {
-        date = ask(prompt);
-        if (date == "0") return {};
-        valid = validDate(date);
-        if (valid && !limit.empty()) {
-            const int order = compareDates(date, limit);
-            valid = upperLimit ? order <= 0 : order >= 0;
-        }
-        if (!valid) {
-            cout << "Введите существующую дату ДД-ММ-ГГГГ";
-            if (!limit.empty()) cout << (upperLimit ? " не позже " : " не раньше ") << limit;
-            cout << " или 0, чтобы пропустить.\n";
-        }
-    } while (!valid);
-    return date;
+void printRecord(const Record& r) {
+    cout << "\nID: " << r.id << " | " << types[r.type] << " | " << r.title << "\nIMDb: ";
+    if (r.rating >= 0) cout << r.rating;
+    else cout << missingValue;
+    cout << " | Жанр: " << (r.genre.empty() ? missingValue : r.genre)
+         << (r.status != Released && !r.premiere.empty() ? "\nПлановая премьера: " : "\nПремьера: ")
+         << (r.premiere.empty() ? missingValue : r.premiere) << " | Длительность: ";
+    if (r.minutes) cout << r.minutes << " мин.";
+    else cout << missingValue;
+    cout << "\nРежиссёр: " << (r.director.empty() ? missingValue : r.director)
+         << " | Возраст: " << ages[r.age] << " | Статус: " << statuses[r.status] << '\n';
 }
 
-int choose(const char* prompt, const char* const labels[], int count) {
-    // пустой указатель означает, что этот пункт недоступен
-    for (int i = 0; i < count; ++i)
-        if (labels[i]) cout << i << " — " << labels[i] << '\n';
-    int value;
-    bool valid;
-    do {
-        valid = parseNumber(ask(prompt), value) && value >= 0 && value < count && labels[value];
-        if (!valid) cout << "Выберите один из показанных вариантов.\n";
-    } while (!valid);
-    return value;
+namespace {
+
+constexpr char typePrompt[] = "Тип (1 — фильм, 2 — сериал, 3 — короткометражный фильм): ";
+constexpr char agePrompt[] = "Возраст (0 — неизвестно, 1 — 0+, 2 — 6+, 3 — 12+, 4 — 16+, 5 — 18+): ";
+constexpr char datePrompt[] = "Премьера ДД-ММ-ГГГГ (например 16-07-2010, 0 — нет даты): ";
+
+bool sameRecord(const Record& a, const Record& b) {
+    return a.id == b.id && a.type == b.type && a.age == b.age && a.status == b.status
+        && a.title == b.title && a.genre == b.genre && a.premiere == b.premiere && a.director == b.director
+        && a.rating == b.rating && a.minutes == b.minutes;
 }
 
 int readId(const List& list, int oldId = 0) {
@@ -259,6 +120,7 @@ int readId(const List& list, int oldId = 0) {
 }
 
 int readStatus(Record& r, const string& currentDate) {
+    // пункт 5 меняет дату, после чего список допустимых статусов строится заново
     const int CorrectDate = 5;
     int status;
     do {
@@ -276,19 +138,19 @@ int readStatus(Record& r, const string& currentDate) {
     return status;
 }
 
-// добавление, поиск и редактирование
-void print(const Record& r) {
-    cout << "\nID: " << r.id << " | " << types[r.type] << " | " << r.title << "\nIMDb: ";
-    if (r.rating >= 0) cout << r.rating;
-    else cout << missingValue;
-    cout << " | Жанр: " << (r.genre.empty() ? missingValue : r.genre)
-         << (r.status != Released && !r.premiere.empty() ? "\nПлановая премьера: " : "\nПремьера: ")
-         << (r.premiere.empty() ? missingValue : r.premiere) << " | Длительность: ";
-    if (r.minutes) cout << r.minutes << " мин.";
-    else cout << missingValue;
-    cout << "\nРежиссёр: " << (r.director.empty() ? missingValue : r.director)
-         << " | Возраст: " << ages[r.age] << " | Статус: " << statuses[r.status] << '\n';
+Node* selectRecord(const List& list, const char* prompt) {
+    const string question = string(prompt) + " (0 — отмена): ";
+    Node* node;
+    do {
+        const int id = readInt(question, 0, 2147483647);
+        if (id == 0) return nullptr;
+        node = list.find(id);
+        if (!node) cout << "Запись не найдена. Проверьте ID и попробуйте снова.\n";
+    } while (!node);
+    return node;
 }
+
+}  // namespace
 
 void add(List& list, const string& currentDate) {
     cout << "\nДобавление записи. Вводите каждое поле отдельной строкой.\n";
@@ -309,18 +171,6 @@ void add(List& list, const string& currentDate) {
     cout << "Запись добавлена.\n";
 }
 
-Node* selectRecord(const List& list, const char* prompt) {
-    const string question = string(prompt) + " (0 — отмена): ";
-    Node* node;
-    do {
-        const int id = readInt(question, 0, 2147483647);
-        if (id == 0) return nullptr;
-        node = list.find(id);
-        if (!node) cout << "Запись не найдена. Проверьте ID и попробуйте снова.\n";
-    } while (!node);
-    return node;
-}
-
 bool removeRecord(List& list) {
     Node* node = selectRecord(list, "ID удаляемой записи");
     if (!node) return false;
@@ -337,7 +187,7 @@ void search(const List& list) {
     const int mode = choose("Выбор поиска: ", labels, 4);
     if (mode == 0) return;
     if (mode == 1) {
-        if (const Node* p = selectRecord(list, "ID записи")) print(p->record);
+        if (const Node* p = selectRecord(list, "ID записи")) printRecord(p->record);
         return;
     }
     do {
@@ -347,7 +197,7 @@ void search(const List& list) {
         for (const Node* p = list.first; p; p = p->next) {
             const string& field = mode == 2 ? p->record.title : p->record.director;
             if (lower(field).find(query) != string::npos) {
-                print(p->record);
+                printRecord(p->record);
                 ++found;
             }
         }
@@ -362,12 +212,14 @@ void search(const List& list) {
 bool edit(List& list, const string& currentDate) {
     Node* node = selectRecord(list, "ID редактируемой записи");
     if (!node) return false;
-    Record r = node->record;  // черновик, который можно отменить без изменения записи в узле
+    // правки остаются в черновике до подтверждения, поэтому отмена не затрагивает узел
+    Record r = node->record;
     int field;
     do {
-        print(r);
+        printRecord(r);
         const bool released = r.status == Released;
         const bool statusValid = allowsStatus(r, r.status, currentDate);
+        // если поля противоречат друг другу, сохранять черновик пока нельзя
         const char* labels[] = {
             statusValid ? "сохранить изменения" : nullptr, "ID", "тип", "название", released ? "IMDb" : nullptr, "жанр",
             r.status != Cancelled ? "премьера" : nullptr, "длительность", "режиссёр", "возраст",
@@ -415,9 +267,18 @@ bool edit(List& list, const string& currentDate) {
     return true;
 }
 
-// сортировка и фильтрация обходом списка
+struct Filter {
+    int type = 0, age = -1, status = -1;
+    string genre, fromDate, toDate;
+    double fromRating = -1, toRating = -1;
+
+    bool matches(const Record& record) const;
+};
+
+namespace {
+
 enum SortField { AnyField, TitleField, PremiereField, RatingField, MinutesField };
-const char* sortFields[] = {"", "название", "премьера", "IMDb", "длительность"};
+const char* const sortFields[] = {"", "название", "премьера", "IMDb", "длительность"};
 
 bool hasField(const Record& r, SortField field) {
     if (field == PremiereField) return !r.premiere.empty();
@@ -426,8 +287,23 @@ bool hasField(const Record& r, SortField field) {
     return true;
 }
 
+string titleSortKey(const string& title) {
+    const string text = lower(title);
+    string key;
+    for (size_t i = 0; i < text.size(); ++i) {
+        // у «е» и «ё» общий префикс, маркер задаёт их порядок перед «ж»
+        if (text.compare(i, 2, "е") == 0 || text.compare(i, 2, "ё") == 0) {
+            key += text.compare(i, 2, "е") == 0 ? "е\x01" : "е\x02";
+            ++i;
+        } else {
+            key += text[i];
+        }
+    }
+    return key;
+}
+
 bool comesAfter(const Record& a, const Record& b, SortField field, bool ascending) {
-    // неизвестные значения всегда в конце, а равные записи сохраняют порядок
+    // проверяем пропуски до выбора направления, чтобы они всегда оставались в конце
     if (!hasField(b, field)) return false;
     if (!hasField(a, field)) return true;
     const Record& left = ascending ? a : b;
@@ -438,67 +314,10 @@ bool comesAfter(const Record& a, const Record& b, SortField field, bool ascendin
     return titleSortKey(left.title) > titleSortKey(right.title);
 }
 
-struct Filter {
-    int type = 0, age = -1, status = -1;
-    string genre, fromDate, toDate;
-    double fromRating = -1, toRating = -1;
-
-    bool matches(const Record& r) const {
-        if (type && type != r.type) return false;
-        if (age >= 0 && age != r.age) return false;
-        if (status >= 0 && status != r.status) return false;
-        if (!genre.empty() && genre != lower(trim(r.genre))) return false;
-        // пустая дата меньше любой нижней границы, а при верхней границе отсеиваем её явно
-        if (!fromDate.empty() && compareDates(r.premiere, fromDate) < 0) return false;
-        if (!toDate.empty() && (r.premiere.empty() || compareDates(r.premiere, toDate) > 0)) return false;
-        // оценка -1 означает отсутствие данных и допустима только без обеих границ
-        return r.rating >= fromRating && (toRating < 0 || (r.rating >= 0 && r.rating <= toRating));
-    }
-};
-
 bool hasMatch(const List& list, const Filter& filter, SortField field = AnyField) {
     for (const Node* p = list.first; p; p = p->next)
         if (filter.matches(p->record) && hasField(p->record, field)) return true;
     return false;
-}
-
-int printRecords(const List& list, const Filter* filter) {
-    // фильтр управляет выводом, а узлы списка остаются на месте
-    int printed = 0;
-    for (const Node* p = list.first; p; p = p->next) {
-        if (!filter || filter->matches(p->record)) {
-            print(p->record);
-            ++printed;
-        }
-    }
-    return printed;
-}
-
-bool sortCatalog(List& list) {
-    const char* labels[5]{};
-    for (int i = TitleField; i <= MinutesField; ++i)
-        if (hasMatch(list, {}, static_cast<SortField>(i))) labels[i] = sortFields[i];
-    cout << "Поле сортировки:\n";
-    const SortField field = static_cast<SortField>(choose("Выбор поля: ", labels, 5));
-    const bool ascending = readInt("Порядок (1 — возрастание, 2 — убывание): ", 1, 2) == 1;
-
-    // пузырьковая сортировка меняет записи соседей, за последним обменом порядок уже верный
-    bool changed = false;
-    Node* end = list.last;
-    while (end != list.first) {
-        Node* lastSwap = list.first;
-        for (Node* p = list.first; p != end; p = p->next) {
-            if (comesAfter(p->record, p->next->record, field, ascending)) {
-                swap(p->record, p->next->record);
-                lastSwap = p;
-                changed = true;
-            }
-        }
-        end = lastSwap;  // если обменов не было, lastSwap остался на первом узле
-    }
-    cout << "Каталог отсортирован.\n";
-    printRecords(list);
-    return changed;
 }
 
 enum Category { ByType, ByAge, ByStatus };
@@ -507,6 +326,7 @@ int filterOption(const List& list, const Filter& filter, Category category) {
     const char* const* values[] = {&types[1], ages, statuses};
     const int counts[] = {4, 7, 6};
     const int count = counts[category];
+    // номер 0 пропускает условие, поэтому возраст и статус с кодом 0 показываем под номером 1
     const char* labels[7] = {"любой"};
     int options = 0, only = 0;
     for (const Node* p = list.first; p; p = p->next) {
@@ -518,6 +338,7 @@ int filterOption(const List& list, const Filter& filter, Category category) {
         ++options;
         only = index;
     }
+    // единственный доступный вариант уже выполняется для всех оставшихся записей
     if (options == 1) {
         cout << captions[category] << ": " << labels[only] << '\n';
         return only;
@@ -549,6 +370,61 @@ Filter readFilter(const List& list) {
     return f;
 }
 
+}  // namespace
+
+bool Filter::matches(const Record& r) const {
+    if (type && type != r.type) return false;
+    if (age >= 0 && age != r.age) return false;
+    if (status >= 0 && status != r.status) return false;
+    if (!genre.empty() && genre != lower(trim(r.genre))) return false;
+
+    // запись с неизвестной датой или оценкой подходит только без границ для этого поля
+    if ((!fromDate.empty() || !toDate.empty()) && r.premiere.empty()) return false;
+    if (!fromDate.empty() && compareDates(r.premiere, fromDate) < 0) return false;
+    if (!toDate.empty() && compareDates(r.premiere, toDate) > 0) return false;
+    if ((fromRating >= 0 || toRating >= 0) && r.rating < 0) return false;
+    if (fromRating >= 0 && r.rating < fromRating) return false;
+    return toRating < 0 || r.rating <= toRating;
+}
+
+int printRecords(const List& list, const Filter* filter) {
+    int printed = 0;
+    for (const Node* p = list.first; p; p = p->next) {
+        if (!filter || filter->matches(p->record)) {
+            printRecord(p->record);
+            ++printed;
+        }
+    }
+    return printed;
+}
+
+bool sortCatalog(List& list) {
+    const char* labels[5]{};
+    for (int i = TitleField; i <= MinutesField; ++i)
+        if (hasMatch(list, {}, static_cast<SortField>(i))) labels[i] = sortFields[i];
+    cout << "Поле сортировки:\n";
+    const SortField field = static_cast<SortField>(choose("Выбор поля: ", labels, 5));
+    const bool ascending = readInt("Порядок (1 — возрастание, 2 — убывание): ", 1, 2) == 1;
+
+    // за последним обменом порядок уже верный, поэтому следующий проход короче
+    bool changed = false;
+    Node* end = list.last;
+    while (end != list.first) {
+        Node* lastSwap = list.first;
+        for (Node* p = list.first; p != end; p = p->next) {
+            if (comesAfter(p->record, p->next->record, field, ascending)) {
+                swap(p->record, p->next->record);
+                lastSwap = p;
+                changed = true;
+            }
+        }
+        end = lastSwap;
+    }
+    cout << "Каталог отсортирован.\n";
+    printRecords(list);
+    return changed;
+}
+
 void filterCatalog(const List& list) {
     do {
         const Filter filter = readFilter(list);
@@ -559,320 +435,4 @@ void filterCatalog(const List& list) {
         }
         cout << "По заданным условиям ничего не найдено.\n";
     } while (readInt(retryPrompt, 0, 1) == 1);
-}
-
-// проверка пути, сохранение и загрузка текстового файла
-bool validFileName(const string& name) {
-    if (name.empty() || name.back() == '.' || name.back() == ' '
-        || !validText(name) || name.find_first_of("<>:\"/\\|?*\t") != string::npos) return false;
-    const string stem = lower(trim(name.substr(0, name.find('.'))));
-    if (stem == "con" || stem == "prn" || stem == "aux" || stem == "nul") return false;
-    const string prefix = stem.substr(0, 3);
-    if (prefix != "com" && prefix != "lpt") return true;
-    const string number = stem.substr(3);
-    return !(number == "¹" || number == "²" || number == "³"
-             || (number.size() == 1 && number[0] >= '1' && number[0] <= '9'));
-}
-
-bool checkFile(const fs::path& path, bool saving, bool& exists) {
-    error_code error;
-    const fs::file_status info = fs::symlink_status(path, error);
-    if (info.type() == fs::file_type::not_found) {
-        exists = false;
-        if (saving) {
-            const fs::path folder = path.has_parent_path() ? path.parent_path() : fs::path(".");
-            if (fs::is_directory(folder, error) && !error) return true;
-            cout << "Папка для сохранения не найдена или недоступна.\n";
-        } else cout << "Файл не найден.\n";
-        return false;
-    }
-    exists = true;
-    if (!error && fs::is_regular_file(info)) return true;
-    cout << "Нужен доступный обычный файл. Папки и символические ссылки не подходят.\n";
-    return false;
-}
-
-fs::path chooseFile(bool saving, bool& exists) {
-    const char* prompt = saving
-        ? "Имя или путь для сохранения (.txt добавится автоматически, Enter — media_catalog.txt, 0 — отмена): "
-        : "Имя или путь файла (Enter — media_catalog.txt, 0 — отмена): ";
-    fs::path path;
-    bool ready;
-    do {
-        const string name = ask(prompt, false, false);
-        if (name == "0") return {};
-        bool valid;
-        try {
-            path = fs::u8path(name.empty() ? "media_catalog.txt" : name);
-            const string filename = path.filename().u8string();
-            valid = validFileName(filename);
-            // проверяем наличие файла по итоговому имени с расширением .txt
-            if (valid && saving && (filename.size() < 4 || lower(filename.substr(filename.size() - 4)) != ".txt"))
-                path += ".txt";
-        } catch (const fs::filesystem_error&) {
-            valid = false;
-        }
-        if (!valid) cout << "Недопустимое имя файла. Укажите обычное имя, например catalog.txt.\n";
-        ready = valid && checkFile(path, saving, exists);
-    } while (!ready);
-    return path;
-}
-
-enum FileField {
-    FileId, FileType, FileTitle, FileRating, FileGenre, FileDate,
-    FileMinutes, FileDirector, FileAge, FileStatus, FileFieldCount
-};
-const char* const fileLabels[FileFieldCount] = {
-    "ID:", "Тип:", "Название:", "Оценка IMDb:", "Жанр:", "Дата премьеры:",
-    "Длительность (мин):", "Режиссёр:", "Возрастное ограничение:", "Статус выхода:"
-};
-const string emptyCatalog = "Каталог пуст.";
-
-template<class Value>
-void writeField(ostream& out, FileField field, const Value& value, bool present = true) {
-    out << fileLabels[field] << ' ';
-    if (present) out << value;
-    else out << missingValue;
-    out << '\n';
-}
-
-void writeRecord(ostream& out, const Record& r) {
-    // кавычки различают текст «нет данных» и отметку об отсутствующем поле
-    writeField(out, FileId, r.id);
-    writeField(out, FileType, types[r.type]);
-    writeField(out, FileTitle, quoted(r.title), !r.title.empty());
-    writeField(out, FileRating, r.rating, r.rating >= 0);
-    writeField(out, FileGenre, quoted(r.genre), !r.genre.empty());
-    writeField(out, FileDate, r.premiere, !r.premiere.empty());
-    writeField(out, FileMinutes, r.minutes, r.minutes > 0);
-    writeField(out, FileDirector, quoted(r.director), !r.director.empty());
-    writeField(out, FileAge, ages[r.age]);
-    writeField(out, FileStatus, statuses[r.status]);
-}
-
-fs::path createStagingDirectory(const fs::path& target) {
-    const string targetName = lower(target.filename().u8string());
-    for (int i = 0; i < 100; ++i) {
-        string name = ".media_catalog_saving";
-        if (i > 0) name += "_" + to_string(i);
-        if (name == targetName) continue;
-        const fs::path candidate = target.parent_path() / name;
-        error_code error;
-        if (fs::create_directory(candidate, error)) return candidate;
-        if (error && error != errc::file_exists) break;
-    }
-    return {};
-}
-
-bool saveFile(const List& list, const fs::path& path, bool exists) {
-    // сначала пишем рядом с каталогом, затем заменяем файл после успешной записи
-    const fs::path staging = createStagingDirectory(path);
-    if (staging.empty()) {
-        cout << "Не удалось создать временную папку рядом с файлом.\n";
-        return false;
-    }
-    error_code error;
-    const fs::path temp = staging / "catalog.tmp";
-    ofstream out(temp);
-    out << fixed << setprecision(1);
-    if (!list.first) out << emptyCatalog << '\n';
-    for (const Node* p = list.first; p; p = p->next) {
-        writeRecord(out, p->record);
-        if (p->next) out << '\n';
-    }
-    out.close();
-    // если после выбора пути появился новый файл, разрешение на перезапись не получено
-    bool nowExists;
-    bool saved = out && checkFile(path, true, nowExists) && (exists || !nowExists);
-    if (saved) {
-        fs::rename(temp, path, error);
-        saved = !error;
-    }
-    fs::remove(temp, error);
-    fs::remove(staging, error);
-    if (saved) cout << "Каталог сохранён.\nФайл: " << path.u8string() << '\n';
-    else cout << "Ошибка записи. Укажите путь ещё раз или выберите другой файл.\n";
-    return saved;
-}
-
-bool save(const List& list) {
-    const string currentDate = today();
-    if (currentDate.empty()) {
-        cout << "Не удалось определить текущую дату. Каталог не сохранён.\n";
-        return false;
-    }
-    for (const Node* node = list.first; node; node = node->next) {
-        if (!allowsStatus(node->record, node->record.status, currentDate)) {
-            cout << "Каталог не сохранён. Проверьте запись с ID " << node->record.id << ". " << reviewMessage;
-            return false;
-        }
-    }
-    bool exists;
-    fs::path path;
-    do {
-        path = chooseFile(true, exists);
-        if (path.empty()) return false;
-        if (exists) {
-            cout << "Файл: " << path.u8string() << '\n';
-            if (readInt("Файл уже существует (1 — перезаписать, 0 — отмена): ", 0, 1) == 0) return false;
-        }
-    } while (!saveFile(list, path, exists));
-    return true;
-}
-
-bool readFileText(const string& text, string& value) {
-    if (text == missingValue) {
-        value.clear();
-        return true;
-    }
-    istringstream in(text);
-    if (in.peek() != '"' || !(in >> quoted(value))) return false;
-    in >> ws;
-    return in.eof() && validText(value);
-}
-
-int findLabel(const string& value, const char* const labels[], int count) {
-    for (int i = 0; i < count; ++i)
-        if (value == labels[i]) return i;
-    return -1;
-}
-
-bool readRecord(istream& in, string line, Record& r, const string& currentDate) {
-    string values[FileFieldCount];
-    for (int i = 0; i < FileFieldCount; ++i) {
-        if (i != FileId && !getline(in, line)) return false;
-        line = trim(line);
-        const string label = fileLabels[i];
-        if (line.compare(0, label.size(), label) != 0) return false;
-        values[i] = trim(line.substr(label.size()));
-    }
-    if (!parseNumber(values[FileId], r.id) || r.id <= 0
-        || !readFileText(values[FileTitle], r.title) || trim(r.title).empty()
-        || !readFileText(values[FileGenre], r.genre)
-        || !readFileText(values[FileDirector], r.director))
-        return false;
-    r.type = findLabel(values[FileType], types, 4);
-    r.age = findLabel(values[FileAge], ages, 6);
-    r.status = findLabel(values[FileStatus], statuses, 5);
-    if (r.type <= 0 || r.age < 0) return false;
-    if (values[FileRating] != missingValue && !parseRatingNumber(values[FileRating], r.rating)) return false;
-    if (values[FileMinutes] != missingValue &&
-        (!parseNumber(values[FileMinutes], r.minutes) || r.minutes <= 0)) return false;
-    if (values[FileDate] != missingValue) {
-        if (!validDate(values[FileDate])) return false;
-        r.premiere = values[FileDate];
-    }
-    return allowsStatus(r, r.status, currentDate, true);
-}
-
-bool loadFile(List& list, const fs::path& path, const string& currentDate) {
-    ifstream in(path);
-    if (!in) { cout << "Не удалось открыть файл.\n"; return false; }
-    string line;
-
-    List loaded;  // текущий список заменяется только после чтения всех строк
-    bool markedEmpty = false;  // после отметки о пустом каталоге допустимы только пустые строки
-    int number = 0;
-    int overdue = 0;
-    while (getline(in, line)) {
-        ++number;
-        line = trim(line);
-        if (line.empty()) continue;
-        if (line == emptyCatalog && !loaded.first && !markedEmpty) {
-            markedEmpty = true;
-            continue;
-        }
-        Record r;
-        if (markedEmpty || !readRecord(in, line, r, currentDate) || loaded.find(r.id)) {
-            cout << "Строка " << number << ": неверные данные или повторяющийся ID. Каталог не изменён.\n";
-            return false;
-        }
-        number += FileFieldCount - 1;
-        if (!allowsStatus(r, r.status, currentDate)) ++overdue;
-        loaded.append(r);
-    }
-    if (!in.eof() || in.bad()) { cout << "Ошибка чтения. Каталог не изменён.\n"; return false; }
-    if (!loaded.first && !markedEmpty) {
-        cout << "Файл пуст. Каталог не изменён.\n";
-        return false;
-    }
-    // бывшие записи освободит деструктор временного списка
-    swap(list.first, loaded.first);
-    swap(list.last, loaded.last);
-    swap(list.count, loaded.count);
-    cout << "Каталог загружен.\n";
-    if (overdue) cout << "Записей с просроченной плановой датой: " << overdue << ". " << reviewMessage;
-    return true;
-}
-
-bool load(List& list, const string& currentDate) {
-    bool exists;
-    fs::path path;
-    do {
-        path = chooseFile(false, exists);
-        if (path.empty()) return false;
-    } while (!loadFile(list, path, currentDate));
-    return true;
-}
-
-bool confirmReplace(const List& list, bool& dirty) {
-    if (!dirty) return true;
-    const int action = readInt(
-        "Есть несохранённые изменения (1 — сохранить, 2 — продолжить без сохранения, 0 — отменить): ", 0, 2);
-    if (action == 2) return true;
-    if (action == 1 && save(list)) {
-        dirty = false;
-        return true;
-    }
-    cout << "Действие отменено. Каталог не изменён.\n";
-    return false;
-}
-
-// главное меню
-void configureConsole() {
-#ifdef _WIN32
-    SetConsoleCP(CP_UTF8);
-    SetConsoleOutputCP(CP_UTF8);
-#endif
-}
-
-void pauseMenu(bool startup) {
-    const char* prompt = startup ? "\nНажмите Enter, чтобы открыть меню: "
-                                 : "\nНажмите Enter, чтобы вернуться в меню: ";
-    while (!ask(prompt, false, false).empty() && startup)
-        cout << "Оставьте строку пустой и нажмите Enter.\n";
-#ifdef _WIN32
-    const HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
-    DWORD mode;
-    if (!GetConsoleMode(output, &mode) ||
-        !SetConsoleMode(output, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING)) return;
-#else
-    if (!isatty(STDOUT_FILENO)) return;
-#endif
-    // очищаем экран и историю прокрутки, если терминал это поддерживает
-    cout << "\x1b[2J\x1b[3J\x1b[H" << flush;
-}
-
-const char* recordWord(int count) {
-    const int lastTwo = count % 100;
-    if (lastTwo >= 11 && lastTwo <= 14) return "записей";
-    const int last = count % 10;
-    if (last == 1) return "запись";
-    if (last >= 2 && last <= 4) return "записи";
-    return "записей";
-}
-
-int readMenu(int count) {
-    const char* labels[] = {"Выход", "Добавить", "Найти", "Редактировать", "Удалить по ID",
-                            "Показать всё", "Сортировать", "Сохранить в файл", "Загрузить файл",
-                            "Фильтровать"};
-    cout << "Каталог фильмов, сериалов и короткометражек\n\n"
-         << "Каталог: " << count << ' ' << recordWord(count) << '\n';
-    for (int i = 0; i <= 9; ++i) cout << i << " — " << labels[i] << '\n';
-    cout << "Выбор: " << flush;
-    string input;
-    if (!getline(cin, input)) throw EndOfInput{};
-    int command;
-    if (!validText(trim(input)) || !parseNumber(input, command) || command < 0 || command > 9) return -1;
-    return command;
 }
