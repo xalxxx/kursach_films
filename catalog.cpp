@@ -61,13 +61,17 @@ int compareDates(const string& a, const string& b) {
     return month != 0 ? month : a.compare(0, 2, b, 0, 2);
 }
 
-bool allowsStatus(const Record& r, int status, const string& currentDate, bool loading) {
+bool allowsStatus(const Record& r, int status, const string& currentDate) {
     if (status < StatusUnknown || status > Cancelled) return false;
     if (status == Released) return compareDates(r.premiere, currentDate) <= 0;
     if (r.rating != -1) return false;
-    // при загрузке допускаем просроченный план, чтобы пользователь мог уточнить дату
-    if (!loading && !r.premiere.empty() && compareDates(r.premiere, currentDate) < 0) return false;
     return status != Cancelled || r.premiere.empty();
+}
+
+// Просрочка требует уточнения при вводе нового плана, но не мешает хранить прежний.
+bool overduePlan(const Record& r, int status, const string& currentDate) {
+    return status != Released && status != Cancelled && !r.premiere.empty()
+        && compareDates(r.premiere, currentDate) < 0;
 }
 
 bool validDate(const string& text) {
@@ -112,7 +116,8 @@ int readId(const List& list, int oldId = 0) {
     int id;
     bool taken;
     do {
-        id = readInt("ID (уникальное положительное целое, например 15): ", 1, 2147483647);
+        id = oldId == 0 ? readInt("ID новой записи (0 — отмена): ", 0, 2147483647)
+                        : readInt("ID (уникальное положительное целое, например 15): ", 1, 2147483647);
         taken = id != oldId && list.find(id) != nullptr;
         if (taken) cout << "Этот ID уже занят.\n";
     } while (taken);
@@ -126,7 +131,7 @@ int readStatus(Record& r, const string& currentDate) {
     do {
         const char* labels[6]{};
         for (int i = StatusUnknown; i <= Cancelled; ++i)
-            if (allowsStatus(r, i, currentDate)) labels[i] = statuses[i];
+            if (allowsStatus(r, i, currentDate) && !overduePlan(r, i, currentDate)) labels[i] = statuses[i];
         if (!labels[StatusUnknown] && r.rating < 0) {
             cout << "Плановая дата прошла. Подтвердите выход или уточните дату.\n";
             labels[CorrectDate] = "уточнить дату премьеры";
@@ -152,10 +157,14 @@ Node* selectRecord(const List& list, const char* prompt) {
 
 }  // namespace
 
-void add(List& list, const string& currentDate) {
+bool add(List& list, const string& currentDate) {
     cout << "\nДобавление записи. Вводите каждое поле отдельной строкой.\n";
     Record r;
     r.id = readId(list);
+    if (r.id == 0) {
+        cout << "Добавление отменено.\n";
+        return false;
+    }
     r.type = readInt(typePrompt, 1, 3);
     r.title = ask("Название (обязательно, например Начало): ", true);
     r.genre = readOptionalText("Жанр (например Фантастика, 0 — нет данных): ");
@@ -169,6 +178,7 @@ void add(List& list, const string& currentDate) {
     else cout << "Оценку IMDb можно указать после выхода.\n";
     list.append(r);
     cout << "Запись добавлена.\n";
+    return true;
 }
 
 bool removeRecord(List& list) {
@@ -218,14 +228,16 @@ bool edit(List& list, const string& currentDate) {
     do {
         printRecord(r);
         const bool released = r.status == Released;
-        const bool statusValid = allowsStatus(r, r.status, currentDate);
+        const bool samePlan = r.status == node->record.status && r.premiere == node->record.premiere;
+        const bool overdue = overduePlan(r, r.status, currentDate);
+        const bool statusValid = allowsStatus(r, r.status, currentDate) && (!overdue || samePlan);
         // если поля противоречат друг другу, сохранять черновик пока нельзя
         const char* labels[] = {
             statusValid ? "сохранить изменения" : nullptr, "ID", "тип", "название", released ? "IMDb" : nullptr, "жанр",
             r.status != Cancelled ? "премьера" : nullptr, "длительность", "режиссёр", "возраст",
             r.rating < 0 ? (released ? "исправить статус выхода" : "статус") : nullptr, "отменить"
         };
-        if (!statusValid) cout << reviewMessage;
+        if (overdue) cout << reviewMessage;
         if (r.rating >= 0) cout << "Чтобы исправить статус, сначала удалите оценку IMDb.\n";
         cout << "\nИзменить:\n";
         field = choose("Выбор поля: ", labels, 12);

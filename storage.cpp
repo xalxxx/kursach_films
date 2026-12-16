@@ -63,6 +63,8 @@ bool readRecord(istream& in, string line, Record& r, const string& currentDate) 
     string values[FileFieldCount];
     for (int i = 0; i < FileFieldCount; ++i) {
         if (i != FileId && !getline(in, line)) return false;
+        // Проверяем байты до разбора кавычек и экранированных символов.
+        if (!validUtf8(line)) return false;
         line = trim(line);
         const string label = fileLabels[i];
         if (line.compare(0, label.size(), label) != 0) return false;
@@ -84,7 +86,7 @@ bool readRecord(istream& in, string line, Record& r, const string& currentDate) 
         if (!validDate(values[FileDate])) return false;
         r.premiere = values[FileDate];
     }
-    return allowsStatus(r, r.status, currentDate, true);
+    return allowsStatus(r, r.status, currentDate);
 }
 
 }  // namespace
@@ -106,6 +108,7 @@ bool readCatalog(istream& in, List& loaded, const string& currentDate, int& over
     overdue = 0;
     while (getline(in, line)) {
         ++number;
+        if (number == 1 && line.compare(0, 3, "\xEF\xBB\xBF") == 0) line.erase(0, 3);
         line = trim(line);
         if (line.empty()) continue;
         if (line == emptyCatalog && !loaded.first && !markedEmpty) {
@@ -115,11 +118,11 @@ bool readCatalog(istream& in, List& loaded, const string& currentDate, int& over
         Record r;
         if (markedEmpty || !readRecord(in, line, r, currentDate) || loaded.find(r.id)) {
             cout << "Ошибка в записи, начинающейся со строки " << number
-                 << ". Проверьте поля и уникальность ID. Каталог не изменён.\n";
+                 << ". Проверьте кодировку UTF-8, поля и уникальность ID. Каталог не изменён.\n";
             return false;
         }
         number += FileFieldCount - 1;
-        if (!allowsStatus(r, r.status, currentDate)) ++overdue;
+        if (overduePlan(r, r.status, currentDate)) ++overdue;
         loaded.append(r);
     }
     if (!in.eof() || in.bad()) { cout << "Ошибка чтения. Каталог не изменён.\n"; return false; }
@@ -231,7 +234,8 @@ bool saveFile(const List& list, const fs::path& path, bool exists) {
 }
 
 bool loadFile(List& list, const fs::path& path, const string& currentDate) {
-    ifstream in(path);
+    // В текстовом режиме Windows может принять байт 0x1A за конец файла.
+    ifstream in(path, ios::binary);
     if (!in) { cout << "Не удалось открыть файл.\n"; return false; }
 
     // при ошибке временный список освободит прочитанные узлы, текущий каталог останется прежним
@@ -254,7 +258,8 @@ bool save(const List& list) {
     }
     for (const Node* node = list.first; node; node = node->next) {
         if (!allowsStatus(node->record, node->record.status, currentDate)) {
-            cout << "Каталог не сохранён. Проверьте запись с ID " << node->record.id << ". " << reviewMessage;
+            cout << "Каталог не сохранён. Проверьте дату, статус и оценку записи с ID "
+                 << node->record.id << ".\n";
             return false;
         }
     }

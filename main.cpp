@@ -2,6 +2,7 @@
 
 #include <exception>
 #include <iostream>
+#include <limits>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -40,20 +41,75 @@ string lower(string text) {
     return text;
 }
 
+bool validUtf8(const string& text) {
+    size_t i = 0;
+    while (i < text.size()) {
+        const unsigned char lead = text[i++];
+        if (lead < 0x80) continue;
+        if (lead < 0xC2 || lead > 0xF4) return false;
+        const size_t count = lead < 0xE0 ? 1 : lead < 0xF0 ? 2 : 3;
+        if (text.size() - i < count) return false;
+        // Исключаем избыточные кодировки, суррогаты UTF-16 и коды выше U+10FFFF.
+        const unsigned char second = text[i];
+        if ((lead == 0xE0 && second < 0xA0) || (lead == 0xED && second > 0x9F)
+            || (lead == 0xF0 && second < 0x90) || (lead == 0xF4 && second > 0x8F)) return false;
+        for (size_t j = 0; j < count; ++j)
+            if ((text[i++] & 0xC0) != 0x80) return false;
+    }
+    return true;
+}
+
 bool validText(const string& text) {
     for (unsigned char c : text)
         if ((c < 32 && c != '\t') || c == 127) return false;
+    return validUtf8(text);
+}
+
+namespace {
+
+bool readInputLine(string& text) {
+#ifdef _WIN32
+    const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode;
+    if (GetConsoleMode(input, &mode)) {
+        // Собираем строку целиком: граница буфера может разделить суррогатную пару.
+        wstring line;
+        wchar_t buffer[256];
+        DWORD count;
+        do {
+            if (!ReadConsoleW(input, buffer, sizeof buffer / sizeof buffer[0], &count, nullptr) || count == 0)
+                throw EndOfInput{};
+            line.append(buffer, count);
+        } while (line.back() != L'\n');
+        if (line.front() == L'\x1A') throw EndOfInput{};
+        line.pop_back();
+        if (!line.empty() && line.back() == L'\r') line.pop_back();
+        text.clear();
+        if (line.empty()) return true;
+        if (line.size() > static_cast<size_t>(numeric_limits<int>::max())) return false;
+        const int length = static_cast<int>(line.size());
+        const int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, line.data(), length,
+                                              nullptr, 0, nullptr, nullptr);
+        if (!bytes) return false;
+        text.resize(bytes);
+        return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, line.data(), length,
+                                   text.data(), bytes, nullptr, nullptr) == bytes;
+    }
+#endif
+    // Для файла или канала стандартный ввод уже содержит байты UTF-8.
+    if (!getline(cin, text)) throw EndOfInput{};
+    if (!text.empty() && text.back() == '\r') text.pop_back();
     return true;
 }
+
+}  // namespace
 
 string ask(const string& prompt, bool required, bool trimInput) {
     string text;
     bool valid;
     do {
         cout << prompt << flush;
-        if (!getline(cin, text)) throw EndOfInput{};
-        if (!text.empty() && text.back() == '\r') text.pop_back();
-        valid = validText(text) && (!required || !trim(text).empty());
+        valid = readInputLine(text) && validText(text) && (!required || !trim(text).empty());
         if (!valid) cout << "Введите корректный текст.\n";
     } while (!valid);
     return trimInput ? trim(text) : text;
@@ -149,7 +205,6 @@ const char* recordWord(int count) {
 
 void configureConsole() {
 #ifdef _WIN32
-    SetConsoleCP(CP_UTF8);
     SetConsoleOutputCP(CP_UTF8);
 #endif
 }
@@ -162,7 +217,7 @@ void showInstructions() {
          << "7 — сохранить каталог в .txt, 8 — загрузить файл (например, example_catalog.txt)\n"
          << "0 — выход. После каждой команды и каждого поля нажимайте Enter.\n\n"
          << "Формат ввода и ограничения\n"
-         << "ID — уникальное целое число от 1 до 2147483647. Название обязательно.\n"
+         << "ID — уникальное целое число от 1 до 2147483647. При добавлении 0 вместо ID отменяет ввод.\n"
          << "Тип — 1 для фильма, 2 для сериала, 3 для короткометражного фильма.\n"
          << "Жанр и режиссёр — текст. Длительность — целое число минут (например, 95).\n"
          << "Возрастной рейтинг — номер из подсказки. Для неизвестного рейтинга введите 0.\n"
@@ -201,10 +256,7 @@ int readMenu(int count) {
     cout << "Каталог фильмов, сериалов и короткометражных фильмов\n\n"
          << "Каталог: " << count << ' ' << recordWord(count) << '\n';
     for (int i = 0; i <= 9; ++i) cout << i << " — " << labels[i] << '\n';
-    cout << "Выбор: " << flush;
-    string input;
-    if (!getline(cin, input)) throw EndOfInput{};
-    input = trim(input);
+    const string input = ask("Выбор: ");
     if (input.size() != 1 || input[0] < '0' || input[0] > '9') return -1;
     return input[0] - '0';
 }
@@ -253,7 +305,7 @@ int main() {
                 cout << "Для сортировки нужно минимум две записи.\n";
             } else {
                 switch (command) {
-                case 1: add(list, currentDate); dirty = true; break;
+                case 1: if (add(list, currentDate)) dirty = true; break;
                 case 2: search(list); break;
                 case 3: if (edit(list, currentDate)) dirty = true; break;
                 case 4: if (removeRecord(list)) dirty = true; break;

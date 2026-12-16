@@ -47,7 +47,8 @@ inline constexpr char reviewMessage[] = "Уточните плановую да�
 string today();
 bool validDate(const string& text);
 int compareDates(const string& a, const string& b);
-bool allowsStatus(const Record& record, int status, const string& currentDate, bool loading = false);
+bool allowsStatus(const Record& record, int status, const string& currentDate);
+bool overduePlan(const Record& record, int status, const string& currentDate);
 
 struct EndOfInput {};
 
@@ -55,6 +56,7 @@ inline constexpr char retryPrompt[] = "1 — повторить, 0 — верн�
 
 string trim(const string& text);
 string lower(string text);
+bool validUtf8(const string& text);
 bool validText(const string& text);
 
 // после числа разрешены только пробельные символы, иначе «12abc» превратится в 12
@@ -74,7 +76,7 @@ double readRating(const string& prompt, double min = 0);
 string readDate(const string& prompt, const string& limit = "", bool upperLimit = false);
 int choose(const char* prompt, const char* const labels[], int count);
 
-void add(List& list, const string& currentDate);
+bool add(List& list, const string& currentDate);
 void search(const List& list);
 bool edit(List& list, const string& currentDate);
 bool removeRecord(List& list);
