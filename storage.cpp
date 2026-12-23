@@ -31,12 +31,12 @@ void writeRecord(ostream& out, const Record& r) {
     // кавычки различают текст «нет данных» и отметку об отсутствующем поле
     writeField(out, FileId, r.id);
     writeField(out, FileType, types[r.type]);
-    writeField(out, FileTitle, quoted(r.title), !r.title.empty());
+    writeField(out, FileTitle, '"' + r.title + '"', !r.title.empty());
     writeField(out, FileRating, r.rating, r.rating >= 0);
-    writeField(out, FileGenre, quoted(r.genre), !r.genre.empty());
+    writeField(out, FileGenre, '"' + r.genre + '"', !r.genre.empty());
     writeField(out, FileDate, r.premiere, !r.premiere.empty());
     writeField(out, FileMinutes, r.minutes, r.minutes > 0);
-    writeField(out, FileDirector, quoted(r.director), !r.director.empty());
+    writeField(out, FileDirector, '"' + r.director + '"', !r.director.empty());
     writeField(out, FileAge, ages[r.age]);
     writeField(out, FileStatus, statuses[r.status]);
 }
@@ -46,10 +46,11 @@ bool readFileText(const string& text, string& value) {
         value.clear();
         return true;
     }
-    istringstream in(text);
-    if (in.peek() != '"' || !(in >> quoted(value))) return false;
-    in >> ws;
-    return in.eof() && validText(value);
+    if (text.size() < 2 || text.front() != '"' || text.back() != '"') return false;
+
+    // Только первая и последняя кавычки ограничивают поле.
+    value = text.substr(1, text.size() - 2);
+    return validText(value);
 }
 
 int findLabel(const string& value, const char* const labels[], int count) {
@@ -63,7 +64,6 @@ bool readRecord(istream& in, string line, Record& r, const string& currentDate) 
     string values[FileFieldCount];
     for (int i = 0; i < FileFieldCount; ++i) {
         if (i != FileId && !getline(in, line)) return false;
-        // Проверяем байты до разбора кавычек и экранированных символов.
         if (!validUtf8(line)) return false;
         line = trim(line);
         const string label = fileLabels[i];
